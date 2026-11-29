@@ -15,6 +15,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.NotEnoughReplicasException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
@@ -166,8 +167,17 @@ class KafkaReplicationFailureExperimentTest {
     }
 
     private boolean allReplicated(AdminClient admin, String topic) throws Exception {
-        var partitions = admin.describeTopics(List.of(topic)).allTopicNames().get(10, TimeUnit.SECONDS)
-            .get(topic).partitions();
+        List<TopicPartitionInfo> partitions;
+        try {
+            partitions = admin.describeTopics(List.of(topic)).allTopicNames().get(10, TimeUnit.SECONDS)
+                .get(topic).partitions();
+        } catch (ExecutionException exception) {
+            // 토픽 생성 응답을 받은 직후에는 조회를 받은 broker가 토픽을 아직 모를 수 있다. 준비되지 않은 것으로 보고 다시 묻는다.
+            if (exception.getCause() instanceof UnknownTopicOrPartitionException) {
+                return false;
+            }
+            throw exception;
+        }
         return partitions.size() == 3 && partitions.stream()
             .allMatch(partition -> partition.replicas().size() == 3 && partition.isr().size() == 3);
     }
