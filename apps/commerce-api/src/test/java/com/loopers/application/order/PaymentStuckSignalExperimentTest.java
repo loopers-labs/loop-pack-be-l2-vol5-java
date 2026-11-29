@@ -143,6 +143,14 @@ class PaymentStuckSignalExperimentTest {
         Run run = run("mixed", true);
 
         assertThat(run.injected()).containsOnlyKeys(STUCK_KINDS);
+        // 흐름이 끝난 뒤에는 멈춘 세 건만 남는다. 지표가 응답에서 사라져도 통과하지 않도록 실제 응답의 건수를 본다.
+        String metrics = prometheus();
+        for (String status : List.of("REQUESTED", "PENDING", "SUCCESS")) {
+            assertThat(unfinishedCount(metrics, status)).as("%s 건수", status).isEqualTo("1.0");
+        }
+        for (String status : List.of("UNKNOWN", "FAILED")) {
+            assertThat(unfinishedCount(metrics, status)).as("%s 건수", status).isEqualTo("0.0");
+        }
         assertThat(run.finalStates().get(run.injected().get("REQUESTED"))).isEqualTo("REQUESTED/PAYMENT_PENDING");
         assertThat(run.finalStates().get(run.injected().get("PENDING"))).isEqualTo("PENDING/PAYMENT_PENDING");
         assertThat(run.finalStates().get(run.injected().get("TX_C"))).isEqualTo("SUCCESS/PAYMENT_PENDING");
@@ -270,10 +278,10 @@ class PaymentStuckSignalExperimentTest {
         normalAttemptMax.accumulateAndGet(normalMaxAge(attemptSignal, injected, now), Math::max);
         normalOrderMax.accumulateAndGet(normalMaxAge(orderSignal, injected, now), Math::max);
         String metrics = prometheus();
-        lines.add(("[signal] t=%ds unknownGauge=%s unfinishedOrderGaugeSeconds=%s attempt={count=%d oldest=%s}"
+        lines.add(("[signal] t=%ds unknownGauge=%s unfinishedOrderGauge={%s} attempt={count=%d oldest=%s}"
             + " order={count=%d oldest=%s}").formatted(Duration.between(start, now).toSeconds(),
             metric(metrics, "commerce_payment_attempts_unknown{"),
-            metric(metrics, "commerce_payment_orders_unfinished_oldest_seconds{"),
+            unfinishedByStatus(metrics),
             attemptSignal.size(), oldest(attemptSignal, now), orderSignal.size(), oldest(orderSignal, now)));
     }
 
@@ -308,6 +316,18 @@ class PaymentStuckSignalExperimentTest {
             Thread.currentThread().interrupt();
             return "interrupted";
         }
+    }
+
+    private static String unfinishedCount(String prometheus, String status) {
+        return prometheus.lines()
+            .filter(line -> line.startsWith("commerce_payment_orders_unfinished{") && line.contains("status=\"" + status + "\""))
+            .map(line -> line.substring(line.lastIndexOf(' ') + 1)).findFirst().orElse("absent");
+    }
+
+    private static String unfinishedByStatus(String prometheus) {
+        return prometheus.lines().filter(line -> line.startsWith("commerce_payment_orders_unfinished"))
+            .map(line -> line.replaceFirst("commerce_payment_orders_unfinished", "").replaceAll("\\{.*status=\"([A-Z]+)\".*} ", " $1="))
+            .filter(line -> !line.endsWith("=0.0")).collect(Collectors.joining(", "));
     }
 
     private static String metric(String prometheus, String linePrefix) {
