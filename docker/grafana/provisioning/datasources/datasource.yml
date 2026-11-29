@@ -9,3 +9,6 @@ datasources:
     access: proxy
     url: http://prometheus:9090
     isDefault: true
+    jsonData:
+      # Prometheus의 수집 주기와 같게 둔다. 비우면 Grafana는 15초보다 촘촘히 조회하지 않는다.
+      timeInterval: 5s
