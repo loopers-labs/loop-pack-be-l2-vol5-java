@@ -473,7 +473,7 @@ runbook E에는 거래 2건 이상을 자동 적용하지 않는 근거로 `Orde
 
 - UNKNOWN gauge는 두 실행 내내 0이었다. 섞은 세 건은 모두 `UNKNOWN`이 아니라서 이 지표에는 나타나지 않았다.
 - 건수만으로는 구분이 약했다. 주문이 흐르는 동안 정상 실행은 22건, 섞은 실행은 결제 시도 기준 24건·주문 기준 25건이었다. 흐름이 끝난 뒤에야 2건·3건이 남았다.
-- 가장 오래된 주문의 경과 시간은 멈춘 주문이 정상 주문의 최대(약 2.2초)를 넘은 다음 관찰 시점(t=8s)부터 DB에서 따로 보였다. gauge로는 다음 집계(t=10s)부터 보였다. 정상 주문은 2.2초를 넘지 않았다.
+- 가장 오래된 주문의 경과 시간은 멈춘 주문이 정상 주문의 최대(약 2.2초)를 넘은 다음 관찰 시점(t=8s)부터 DB에서 따로 보였다. gauge로는 다음 집계(t=10s)부터 보였다. 정상 주문의 최대는 결제 시도 기준 2,186ms, 주문 기준 2,268ms였다.
 - 결제 시도 기준으로는 51·52번만 보였다. 53번은 결제 시도가 이미 `SUCCESS`라서 빠졌고, 주문 기준에서만 보였다.
 - 정상 주문의 최대 2.2초는 이 조건(PG 결과 확정 2초 가정)에서의 관찰값이다. 운영에서 몇 분 뒤 사람에게 넘길지는 고객이 기다릴 수 있는 시간과 실제 PG 결과 확정 시간이 있어야 정할 수 있어 정하지 않았다.
 - 주문이 `FAILED`로 끝난 뒤 PG 거래가 `SUCCESS`로 바뀌는 경우는 두 기준 모두 종결 상태라 경과 시간으로 잡히지 않는다. 이 실험에 넣지 않았고, PG 거래와 내부 결과의 대사가 필요한 사례로 남긴다.
@@ -482,7 +482,7 @@ runbook E에는 거래 2건 이상을 자동 적용하지 않는 근거로 `Orde
 
 ## L. 주문 기준 경과 시간 gauge·패널과 runbook 반영
 
-K의 결과로 주문 기준 경과 시간 gauge `commerce.payment.orders.unfinished.oldest`를 추가했다(ADR 0101). `PaymentAttemptJpaRepository.findEarliestPaymentStartByOrderStatus`가 주문이 `PAYMENT_PENDING`인 결제 시도의 가장 이른 생성 시각을 읽는다. Grafana `commerce-api` 대시보드에 이 값의 `max()` 패널을 추가했고, UNKNOWN 패널 제목에 응답 유실만 센다고 적었다.
+K의 결과로 주문 기준 경과 시간 gauge `commerce.payment.orders.unfinished.oldest`를 추가했다(ADR 0101). `PaymentAttemptJpaRepository.findEarliestPaymentStartByOrderStatus`가 주문이 `PAYMENT_PENDING`인 결제 시도의 가장 이른 생성 시각을 읽는다. Grafana `commerce-api` 대시보드에 이 값의 `max()` 패널을 추가했고, UNKNOWN 패널 제목에 세는 범위를 적었다. 처음에는 "응답 유실만 센다"로 적었으나, 5xx·해석할 수 없는 응답도 `UNKNOWN`이 되므로 "결제 시도가 `UNKNOWN` 상태인 것만 센다"로 바로잡았다. runbook·ADR 0101의 같은 설명도 함께 고쳤다.
 
 runbook은 다음을 바꿨다.
 
@@ -521,3 +521,135 @@ M에서 실패한 테스트가 다른 테스트와 함께 실행될 때도 통�
 
 - M에서 실패한 `BrandRrBulkValidationTest`는 이번 실행에서 15건 모두 통과했다. M의 실패 원인은 여전히 확인하지 않았다.
 - 실행 전 colima의 실행 중 컨테이너는 0개, 실행 직후 3개(종료 중), 결과를 집계한 시점에는 0개였다.
+
+## O. 원인이 다른 미완료 주문의 진단 분리
+
+K의 gauge 값은 가장 오래된 51번의 시간이었다. 53번(TX C 실패)은 주문 기준 DB 집계에서 확인했고, 이 주문 한 건만 남았을 때 gauge가 오르는지는 K에서 확인하지 않았다. `UnfinishedOrderPaymentGaugeIntegrationTest`로 TX C 실패 한 건만 남겼다.
+
+| 시점 | 결제 시도·주문 | UNKNOWN | gauge |
+| --- | --- | ---: | ---: |
+| 결제 전 | 주문 없음 | 0 | 0 |
+| TX C 실패 뒤 | `SUCCESS`·`PAYMENT_PENDING` | 0 | 30.306초 |
+| PG를 내린 채 reconcile한 뒤 | 완료, PG 조회 증가 0 | - | 0 |
+
+집계 시계를 30초 앞으로 두어 경과 시간을 확인했다. 실제로 30초를 기다린 값이 아니다. 실제 MySQL에서 시작 시각을 읽는 질의와 시간대를 함께 검증했다. `./gradlew :apps:commerce-api:test --tests '*UnfinishedOrderPaymentGauge*' --tests '*LayeredArchitectureTest' :apps:commerce-api:checkstyleTest`에서 세 테스트 클래스 3건과 Checkstyle test가 통과했다. 이 테스트를 추가한 뒤 전체 회귀는 실행하지 않았다.
+
+같은 `REQUESTED`라도 원인이 달랐다. 생성 응답 저장 실패 실험은 PG 202와 `step=TX_B:CREATE_RESPONSE`가 남았고, 배치 실험의 4번은 PG 거래가 0건이었다. `UNKNOWN`은 결과를 모른다는 사실까지 저장한 상태라 먼저 확인할 것이 다르다. runbook에 다음을 반영했다.
+
+- 결제 시도 상태별로 첫 질문을 나눴다. 저장 실패 로그가 있으면 원인을 해결하기 전에는 reconcile하지 않는다.
+- 결제 결과가 이미 저장되고 주문만 미반영이면 PG를 조회할 수 없어도 진행할 수 있다. 이전 순서는 이 경우도 대기로 보냈다.
+- 생성 503 로그를 응답 유실과 나눴다.
+- 경과 시간 gauge는 가장 오래된 한 건만 보여 다른 원인의 새 주문을 가린다. 원인별 건수·경과 시간 분리는 구현하지 않고 후속에 적었다.
+
+## P. 결제 시도 상태별 건수와 경과 시간
+
+O에서 후속으로 남긴 상태별 분리를 구현했다(ADR 0102). 전체에서 가장 오래된 한 건만 내면 다른 이유로 새로 멈춘 주문이 가려진다. `PaymentAttemptJpaRepository.summarizeByOrderStatus`가 주문이 `PAYMENT_PENDING`인 것을 결제 시도 상태로 묶어 건수와 가장 이른 결제 시작 시각을 한 번에 읽는다. O까지 쓴 `findEarliestPaymentStartByOrderStatus`는 이 질의로 바꿨다. Grafana의 경과 시간 패널을 상태별로 나누고 건수 패널을 추가했다. 대시보드 JSON 형식은 확인했지만 Grafana 화면으로는 확인하지 않았다.
+
+`UnfinishedOrderPaymentGaugeIntegrationTest`(실제 MySQL)에서 10분 전으로 옮긴 `UNKNOWN` 한 건이 있는 상태에 세 주문을 새로 멈추게 했다. 집계 시계는 30초 앞당겼다.
+
+| 값 | 새로 멈추기 전 | 세 주문이 멈춘 뒤 |
+| --- | ---: | ---: |
+| 전체에서 가장 오래된 시간 | 630.215초 | 630.628초 |
+| `UNKNOWN` | 1건·630.215초 | 1건·630.628초 |
+| `REQUESTED` (생성 응답 저장 실패) | 0건 | 1건·30.240초 |
+| `PENDING` (PG 미완료) | 0건 | 1건·30.144초 |
+| `SUCCESS` (주문 반영 실패) | 0건 | 1건·30.084초 |
+
+- 오래된 `UNKNOWN`이 있는 상태에 `UNKNOWN`이 한 건 더 생기면 시간은 630.084초로 오래된 주문의 값이었고 건수는 1에서 2가 됐다.
+- 집계에서 `SUCCESS`를 빼거나 상태를 구분하지 않도록 코드를 일부러 바꾸면 테스트가 실패했다. 확인 뒤 원래 코드로 되돌렸다.
+
+신호 비교 실험(`PaymentStuckSignalExperimentTest`)이 실제 `/actuator/prometheus`의 상태별 값을 읽도록 바꿔 다시 실행했다. 조건은 K와 같다.
+
+| 시점 | `REQUESTED` | `PENDING` | `SUCCESS` | `UNKNOWN` |
+| --- | --- | --- | --- | --- |
+| 정상 실행의 집계 (t=5~30s) | 1~2건·0.022~0.112초 | 21~22건·2.180~2.224초 | 0 | 0 |
+| 섞은 실행 t=10s | 3건·4.915초 | 22건·4.814초 | 1건·4.718초 | 0 |
+| 섞은 실행 t=30s | 2건·24.942초 | 22건·24.841초 | 1건·24.745초 | 0 |
+| 섞은 실행 t=40s (흐름이 끝난 뒤) | 1건·34.967초 (51) | 1건·34.866초 (52) | 1건·34.770초 (53) | 0 |
+
+- 주문이 흐르는 동안 `PENDING` 건수는 정상 21~22건과 섞은 실행 22~23건이라 건수로는 구분이 약했다. 시간은 멈춘 주문을 따라 늘었다.
+- 정상 흐름의 `REQUESTED` 시간은 0.112초 이하였다. 가짜 PG의 응답 지연을 100ms로 둔 조건의 관찰값이며 운영 기준이 아니다.
+
+단위 테스트를 고치며 두 가지를 확인했다. 첫 실행의 실패는 AssertJ가 기본형 `NaN`을 같지 않다고 비교한 테스트 코드 문제였다. 다른 한 번은 건수를 읽은 뒤 시간이 `NaN`이 됐다. Micrometer gauge가 대상을 약한 참조로 잡아 검증 중 GC된 것으로, 강제 GC로 재현한 뒤 대상을 필드로 붙잡아 고쳤다. 운영에서는 Spring bean이 대상을 붙잡는다.
+
+## Q. 상태별 gauge를 넣은 뒤 전체 회귀
+
+커밋 `d2201d8` 위의 미커밋 작업 트리에서 실행했다. 실행 전후 Java 소스 전체의 해시가 같았다. JDK 21, colima.
+
+`./gradlew :apps:commerce-api:check :apps:commerce-streamer:check :apps:commerce-batch:check --continue --rerun-tasks` → `BUILD FAILED`, 14분 31초. 실패는 1건이다.
+
+| 모듈 | 테스트 클래스 | 테스트 | 실패 | 에러·skip | Checkstyle (main·test) | ArchUnit |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| commerce-api | 113 | 708 | 0 | 0 | 0·0 | `LayeredArchitectureTest` 통과 |
+| commerce-streamer | 23 | 91 | 1 | 0 | 0·0 | `LayeredArchitectureTest` 통과 |
+| commerce-batch | 10 | 35 | 0 | 0 | 0·0 | 해당 없음 |
+
+- api는 N보다 4건 늘었다(`UnfinishedOrderPaymentGaugeIntegrationTest` 3, `UnfinishedOrderPaymentGaugeTest` 1). M에서 실패한 `BrandRrBulkValidationTest` 15건은 통과했다.
+- 실패한 테스트는 streamer의 `KafkaReplicationFailureExperimentTest`다. 토픽을 만든 직후 복제 상태를 기다리는 `allReplicated`의 조회에서 `UnknownTopicOrPartitionException`이 났다. 기다리는 `await`는 조건이 거짓이면 다시 묻지만 예외는 다시 시도하지 않는다. 같은 broker 3대·controller 1대 구성에서 토픽을 만든 직후 조회하기를 300번 반복하자 18번(6%) 같은 예외가 났다. 18번 모두 5ms 간격으로 다시 물으면 12.4~153.8ms 안에(재조회 최대 6번) 성공했다. 토픽 생성이 완료됐다고 응답받은 뒤에도 조회 요청을 받은 broker가 토픽을 아직 모르는 짧은 구간이 있고, `allReplicated`가 이 예외를 "아직 준비되지 않음"으로 다루지 않아 실패한다. 어느 broker가 몰랐는지는 나눠 보지 않았다. 재현에 쓴 임시 테스트는 남기지 않았다.
+- 이 클래스만 세 번 다시 실행했고 모두 통과했다(48~49초). streamer는 commerce-api에 의존하지 않고, streamer와 공용 모듈의 코드는 이번 주에 바꾸지 않았다. 테스트는 고치지 않았다.
+- 실행 전 colima의 실행 중 컨테이너는 0개, 실행 직후 3개였고, 이어서 확인했을 때 0개였다.
+
+## R. Kafka 테스트의 대기 조건 수정과 전체 회귀
+
+Q에서 실패한 `KafkaReplicationFailureExperimentTest.allReplicated`가 `UnknownTopicOrPartitionException`을 "아직 준비되지 않음"으로 보고 다시 묻도록 고쳤다. 40초 제한과 검증하는 값은 그대로이고, 다른 예외는 그대로 실패한다. 고친 메서드를 같은 구성에서 토픽 생성 직후 300번 불렀다. 준비되지 않은 경우가 13번 있었고 모두 다시 물어 통과했으며 예외는 없었다. 연결할 수 없는 broker에 물으면 예외가 그대로 나왔다. 확인에 쓴 임시 테스트는 남기지 않았다.
+
+커밋 `d2201d8` 위의 미커밋 작업 트리에서 전체 회귀를 다시 실행했다. 실행 전후 `apps`·`modules`·`supports`의 Java 소스 해시가 같았다. JDK 21, colima.
+
+`./gradlew :apps:commerce-api:check :apps:commerce-streamer:check :apps:commerce-batch:check --continue --rerun-tasks` → `BUILD SUCCESSFUL`, 15분 4초.
+
+| 모듈 | 테스트 클래스 | 테스트 | 실패·에러·skip | Checkstyle (main·test) | ArchUnit |
+| --- | ---: | ---: | --- | --- | --- |
+| commerce-api | 113 | 708 | 0 | 0·0 | `LayeredArchitectureTest` 통과 |
+| commerce-streamer | 23 | 91 | 0 | 0·0 | `LayeredArchitectureTest` 통과 |
+| commerce-batch | 10 | 35 | 0 | 0·0 | 해당 없음 |
+
+실행 전 colima의 실행 중 컨테이너는 0개, 실행 직후 3개, 20초 뒤 0개였다.
+
+## S. TX C 완료 기준과 지표 응답 검사
+
+runbook 2절은 결과가 저장된 주문을 PG 조회 없이 진행하게 했지만 4절·C절은 진단 조회와의 일치를 요구했다. PG를 조회할 수 없으면 정상 복구해도 완료로 판정할 수 없었다. TX C만 다시 실행한 경우의 완료 기준을 복구 전후의 저장 값 비교로 따로 두었다. `UnfinishedOrderPaymentGaugeIntegrationTest`에 거래 키·금액이 복구 전후로 같은지, 주문·예약이 `CONFIRMED`·`CONSUMED`인지, PG 조회·생성이 늘지 않는지 검사를 추가했다. 저장된 결과가 `FAILED`인 경우의 거래 키·금액은 검사하지 않았다.
+
+P까지의 테스트는 메모리의 registry를 읽어, Grafana가 쓰는 지표 이름과 `status` label이 실제 응답에 있는지 확인하지 않았다. 신호 비교 실험은 지표가 응답에 없어도 빈 문자열을 남기고 통과할 수 있었고 `check`에서 빠진다.
+
+- 회귀에 포함되는 `UnfinishedOrderPaymentEndpointTest`를 추가했다. 실제 `/actuator/prometheus` 응답에서 상태 다섯 개의 건수·경과 시간과, 대시보드 JSON에 적힌 `commerce_payment_*` 지표 이름을 검사한다.
+- 신호 비교 실험의 마지막에 `REQUESTED`·`PENDING`·`SUCCESS`가 각각 1건, `UNKNOWN`·`FAILED`가 0건인지 실제 응답으로 검사한다. 다시 실행해 두 실행이 통과했다.
+
+일부러 바꾼 코드에서 실패하는지 확인하고 되돌렸다.
+
+| 바꾼 것 | gauge 통합 테스트 | endpoint 테스트 |
+| --- | --- | --- |
+| 건수 지표 이름 | 실패 | 실패 |
+| `status` label 이름 | 실패 | 실패 |
+| 대시보드 JSON의 지표 이름만 | 통과 | 실패 |
+
+대시보드 JSON은 Gradle `test`의 입력으로 등록하지 않았다. JSON만 바꾸면 `--rerun-tasks` 없이는 이 테스트가 다시 실행되지 않을 수 있다. Grafana 화면으로는 확인하지 않았다.
+
+커밋 `d2201d8` 위의 미커밋 작업 트리에서 전체 회귀를 실행했다. 실행 전후 Java 소스와 대시보드 JSON의 해시가 같았다. JDK 21, colima.
+
+`./gradlew :apps:commerce-api:check :apps:commerce-streamer:check :apps:commerce-batch:check --continue --rerun-tasks` → `BUILD SUCCESSFUL`, 14분 51초.
+
+| 모듈 | 테스트 클래스 | 테스트 | 실패·에러·skip | Checkstyle (main·test) | ArchUnit |
+| --- | ---: | ---: | --- | --- | --- |
+| commerce-api | 114 | 710 | 0 | 0·0 | `LayeredArchitectureTest` 통과 |
+| commerce-streamer | 23 | 91 | 0 | 0·0 | `LayeredArchitectureTest` 통과 |
+| commerce-batch | 10 | 35 | 0 | 0·0 | 해당 없음 |
+
+실행 전 colima의 실행 중 컨테이너는 0개, 실행 직후 3개, 20초 뒤 0개였다.
+
+## T. 상태별 패널을 Grafana 화면으로 확인
+
+S에서 확인하지 못한 Grafana 화면을 봤다. 저장소의 대시보드와 수집 설정을 읽힌 Prometheus·Grafana 13.3.2 컨테이너를 띄우고, 신호 비교 실험의 섞은 실행(통과)을 수집했다. 실험 앱은 포트가 매번 달라 8081에서 그 포트로 넘기는 임시 중계를 거쳤다. 처음 실행은 컨테이너의 호스트 주소를 잘못 지정해 `up`이 0이었고, 고친 뒤 다시 실행했다.
+
+`REQUESTED`·`PENDING`·`SUCCESS`의 경과 시간이 함께 늘었고 마지막 값은 29.9·29.8·29.7초, 각 1건이었다. 주문이 들어오는 동안 `PENDING`은 22~23건이었다. UNKNOWN 패널은 계속 0이었다.
+
+화면에서 표시 문제를 찾아 고치고, Prometheus에 남은 같은 실행의 값으로 다시 봤다.
+
+| 문제 | 고친 것 | 다시 본 화면 |
+| --- | --- | --- |
+| 5초마다 수집했는데 점이 15초 간격이라 마지막 값이 빠짐 | 데이터 소스 `timeInterval: 5s` | 5초 간격, 마지막 29.9초까지 보임 |
+| 세 상태의 선이 겹쳐 값을 읽기 어려움 | 상태별 패널 범례에 마지막 값(`last`) | 상태별 값이 따로 보임 |
+| UNKNOWN·경과 시간 패널의 제목이 잘림 | 설명을 패널 description으로 옮김 | 잘리지 않음 |
+
+집계 실패도 확인했다. 다섯 상태의 값과 UNKNOWN 건수를 내다가 35초 뒤 `NaN`으로 바꾸는 임시 endpoint를 수집했다. 선이 끊기고 범례의 마지막 값은 빈칸이 됐다. 앱의 실제 DB 조회 실패로 확인한 것은 아니다.
+
+실제 앱(local 프로필)으로 띄운 화면은 보지 않았다. 대시보드를 바꾼 뒤 `UnfinishedOrderPaymentEndpointTest` 2건을 다시 실행해 통과했다. Java 코드는 바꾸지 않았고 전체 회귀는 다시 실행하지 않았다.

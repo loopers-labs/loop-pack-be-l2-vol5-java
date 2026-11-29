@@ -86,23 +86,27 @@ reconcile·callback·복구 배치의 조회 결과가 UNKNOWN이면 `OrderFacad
 
 Prometheus 내보내기가 활성화된 commerce-api 인스턴스는 이전 집계를 마치고 기본 5초 뒤 다시 DB를 센다. `/actuator/prometheus`의 `commerce_payment_attempts_unknown`은 마지막 집계 결과다. 첫 집계 전이나 집계 실패 시에는 `NaN`으로 표시한다. 집계 실패는 WARN 한 줄로 남기고 예외를 다시 던지지 않는다. 로컬 Prometheus의 수집 주기도 5초여서 DB가 바뀐 시각, endpoint에 반영된 시각, Prometheus가 수집한 시각은 다를 수 있다. [ADR 0100](../adr/0100-sample-unknown-payment-attempt-count.md)
 
-Grafana `commerce-api` 대시보드는 `max(commerce_payment_attempts_unknown{application="commerce-api"})`와 아래 주문 기준 경과 시간 `max(commerce_payment_orders_unfinished_oldest_seconds{application="commerce-api"})`를 그린다. 인스턴스마다 같은 DB 전체를 세므로 여러 인스턴스를 `sum()`으로 합치면 값이 부푼다. UNKNOWN 패널 제목에는 응답 유실만 센다고 적었다. [대시보드](../../docker/grafana/provisioning/dashboards/commerce-api.json)
+Grafana `commerce-api` 대시보드는 `max(commerce_payment_attempts_unknown{application="commerce-api"})`와 아래 끝나지 않은 주문의 상태별 건수·경과 시간(`max by (status)`)을 그린다. 인스턴스마다 같은 DB 전체를 세므로 여러 인스턴스를 `sum()`으로 합치면 값이 부푼다. UNKNOWN 패널 설명에는 결제 시도가 `UNKNOWN` 상태인 것만 센다는 범위를 적었다. 데이터 소스의 `timeInterval`은 Prometheus 수집 주기와 같은 5초다. 비워 두었을 때 화면의 점이 15초 간격이라 최근 값이 빠졌다. 상태별 패널 범례는 마지막 값을 `last`로 보여 준다. `lastNotNull`은 집계 실패(`NaN`) 뒤에도 옛날 값을 남길 수 있어 쓰지 않았다. 생성 응답을 받지 못한 경우뿐 아니라 5xx·해석할 수 없는 응답처럼 응답을 받고도 결과를 알 수 없는 경우도 `UNKNOWN`이다. [대시보드](../../docker/grafana/provisioning/dashboards/commerce-api.json)
 
 ### UNKNOWN 집계가 세지 않는 경우
 
-생성 응답을 받고 저장에 실패하거나 PG 호출 도중 서버가 멈추면 결제 시도는 `REQUESTED`로 남는다. 이 집계는 이 상태를 세지 않는다. 생성 응답 저장 실패는 실행으로 확인했다(UNKNOWN 0건·REQUESTED 1건). `PaymentBoundaryLogTest.createResponseSaveFailureLeavesRequestedOutsideUnknownCount` 이 주문은 아래 주문 기준 경과 시간에 잡힌다.
+생성 응답을 받고 저장에 실패하거나 PG 호출 도중 서버가 멈추면 결제 시도는 `REQUESTED`로 남는다. 이 집계는 이 상태를 세지 않는다. 생성 응답 저장 실패는 실행으로 확인했다(UNKNOWN 0건·REQUESTED 1건). `PaymentBoundaryLogTest.createResponseSaveFailureLeavesRequestedOutsideUnknownCount` 이 주문은 아래 `REQUESTED` 값에 잡힌다.
 
-주문 반영(TX C)만 실패해도 이 집계에 잡히지 않는다. TX B가 저장한 결제 시도는 `SUCCESS`이고 주문만 `PAYMENT_PENDING`·예약 `RESERVED`로 남기 때문이다. 실행에서 UNKNOWN 0건·REQUESTED 0건이었으므로 runbook의 `REQUESTED` 질의로도 찾을 수 없다. 같은 주문을 reconcile하면 PG 조회 없이 TX C만 다시 실행해 확정됐다. `PaymentRecoveryBatchTest.orderApplyFailureLeavesSuccessAttemptOutsideCountsAndRetriesWithoutLookup` 이 주문도 아래 주문 기준 경과 시간에 잡힌다.
+주문 반영(TX C)만 실패해도 이 집계에 잡히지 않는다. TX B가 저장한 결제 시도는 `SUCCESS`이고 주문만 `PAYMENT_PENDING`·예약 `RESERVED`로 남기 때문이다. 실행에서 UNKNOWN 0건·REQUESTED 0건이었으므로 runbook의 `REQUESTED` 질의로도 찾을 수 없다. 같은 주문을 reconcile하면 PG 조회 없이 TX C만 다시 실행해 확정됐다. `PaymentRecoveryBatchTest.orderApplyFailureLeavesSuccessAttemptOutsideCountsAndRetriesWithoutLookup` 이 주문은 아래 `SUCCESS` 값에 잡힌다.
 
 ### 결제를 시작한 뒤 끝나지 않은 주문
 
-`commerce.payment.orders.unfinished.oldest`(초)는 주문이 `PAYMENT_PENDING`인 결제 시도 중 생성 시각이 가장 이른 것을 찾아, 집계한 순간의 경과 시간을 저장한다. 없으면 0, 첫 집계 전과 실패 뒤에는 `NaN`이다. 집계 주기와 실패 처리는 UNKNOWN gauge와 같다. [ADR 0101](../adr/0101-sample-oldest-unfinished-order-elapsed-time.md)
+주문이 `PAYMENT_PENDING`인 것을 결제 시도 상태로 묶어 건수 `commerce.payment.orders.unfinished{status}`와 가장 오래된 주문의 경과 시간 `commerce.payment.orders.unfinished.oldest{status}`(초)를 낸다. 한 번의 질의로 모든 상태를 읽고 집계한 순간의 값을 저장한다. 주문이 없는 상태는 0, 첫 집계 전과 실패 뒤에는 모두 `NaN`이다. 집계 주기와 실패 처리는 UNKNOWN gauge와 같다. [ADR 0101](../adr/0101-sample-oldest-unfinished-order-elapsed-time.md) · [ADR 0102](../adr/0102-split-unfinished-orders-by-payment-attempt-status.md)
 
-결제 시도 상태가 아니라 주문 상태로 세는 이유는 실험 결과다. 정상 주문 흐름에 멈춘 주문 세 건(`REQUESTED`, 끝나지 않는 `PENDING`, TX C만 실패한 `SUCCESS`)을 섞자 UNKNOWN gauge는 내내 0이었다. 결제 시도 상태로 세면 두 건, 주문 상태로 세면 세 건이 보였다. 건수는 정상 흐름에서도 22건이라 구분이 약했고, 경과 시간은 정상 주문이 2.2초를 넘지 않는 동안 멈춘 주문만 늘어났다. [실험 기록](implementation-log.md#k-멈춘-주문을-결제-시도-기준과-주문-기준으로-세어-비교)
+결제 시도 상태가 아니라 주문 상태로 찾는 이유는 실험 결과다. 정상 주문 흐름에 멈춘 주문 세 건(`REQUESTED`, 끝나지 않는 `PENDING`, TX C만 실패한 `SUCCESS`)을 섞자 UNKNOWN gauge는 내내 0이었다. 결제 시도 상태로 세면 두 건, 주문 상태로 세면 세 건이 보였다. 건수는 정상 흐름에서도 22건이라 구분이 약했고, 경과 시간은 정상 주문이 최대 2,268ms인 동안 멈춘 주문만 늘어났다. 세 건을 모두 보여 준 것은 주문 기준 DB 집계이고, 당시 gauge는 가장 오래된 한 건의 시간을 보여 줬다. TX C만 실패한 주문이 gauge에 잡히는지는 `UnfinishedOrderPaymentGaugeIntegrationTest`로 따로 확인했다. [실험 기록](implementation-log.md#k-멈춘-주문을-결제-시도-기준과-주문-기준으로-세어-비교)
 
 - 출발점은 결제 시도 생성(결제 시작)이다. 주문 생성부터 재면 주문해 두고 나중에 결제한 정상 주문도 오래된 것처럼 보인다.
 - 경과 시간은 집계 순간에 계산한다. 읽을 때마다 다시 계산하면 이미 끝난 주문의 시작 시각이 다음 집계까지 계속 늙어 정상 흐름이 최대 6.6초로 보였다. 대신 멈춘 주문은 최대 집계 주기만큼 늦게 보인다.
 - 정상 주문도 TX B 저장 뒤 TX C가 끝나기 전까지 잠깐 포함된다.
+- 주문 기준으로 찾은 뒤 결제 시도 상태로 나눈다. 나누기 전에는 오래된 `UNKNOWN`이 남아 있으면 새로 멈춘 `REQUESTED`나 주문 반영 실패가 값에 드러나지 않았다. `SUCCESS`·`FAILED`는 결제 결과를 저장했지만 주문 반영이 끝나지 않았다는 뜻이다. [실행 기록](implementation-log.md#p-결제-시도-상태별-건수와-경과-시간)
+- 같은 상태에서는 가장 오래된 한 건의 시간만 보인다. 새로 멈춘 주문은 건수로 알 수 있지만, 정상 주문도 거치는 `REQUESTED`·`PENDING`은 건수로 가르기 어렵다. 같은 `REQUESTED`인 저장 실패와 미전송도 지표로는 나뉘지 않는다.
+- 발견은 주문 기준으로 하되 진단의 첫 질문은 결제 시도 상태로 나눈다. `REQUESTED`는 어디까지 진행됐는지, `UNKNOWN`은 왜 결과를 확정하지 못했는지부터 본다. 같은 `REQUESTED`라도 저장 실패와 미전송은 남은 증거가 다르다. 저장 실패가 확인되면 원인을 해결한 뒤 reconcile한다. 재결제 금지와 PG 거래 대조는 공통이라 runbook 하나에 둔다.
+- Grafana가 읽는 지표 이름과 `status` label은 실제 `/actuator/prometheus` 응답으로 검사한다(`UnfinishedOrderPaymentEndpointTest`). 지표 이름을 바꾸고 대시보드를 고치지 않으면 값 없이 빈 패널이 되는데, 메모리의 registry를 읽는 테스트로는 알 수 없다.
 - 몇 초부터 사람이 볼지는 정하지 않았다. 실험의 2.2초는 PG가 2초 뒤 결과를 확정한다고 가정한 관찰값이다.
 - 어느 주문인지는 지표에 없다. runbook의 주문 기준 질의로 찾고, 어디서 멈췄는지는 주문 번호·주문 ID·거래 키로 로그를 찾는다. 실험에서는 세 주문 모두 마지막 로그 줄이 멈춘 단계를 보여 줬다.
 
@@ -199,7 +203,8 @@ H의 네 주문은 ‘성공 거래를 찾음’과 ‘조회했지만 거래가
 | 응답 유실과 저장 실패 구분 | 같은 주문의 응답 수신과 TX B 예외를 연결한다. 생성 timeout은 별도의 응답 대기 예외로 확인한다 | `PaymentBoundaryLogTest` |
 | 결과 확인 보류 로그 | 회로 열림·조회 timeout에서 주문 ID와 이유가 남는다 | `PaymentBoundaryLogTest` |
 | UNKNOWN gauge | DB 집계와 endpoint 값이 함께 0 → 3 → 0으로 바뀐다. 집계 실패는 `NaN`과 WARN 한 줄이다 | D 실험, `UnknownPaymentAttemptGaugeTest`, 로컬 Prometheus·Grafana |
-| 주문 기준 미완료 경과 시간 gauge | 정상 흐름 2.182~2.201초(DB 최대 2.2초), 멈춘 세 주문을 집계 주기만큼 늦게 따라감, 집계 실패는 `NaN`과 WARN 한 줄 | 신호 비교 실험(implementation-log K), `UnfinishedOrderPaymentGaugeTest` |
+| 끝나지 않은 주문의 상태별 건수·경과 시간 | 10분 된 `UNKNOWN`이 있어도 새로 멈춘 `REQUESTED`·`PENDING`·주문 반영 실패가 각 상태에 보인다. 같은 상태의 새 주문은 건수로 보인다. 실제 endpoint에서 세 상태가 따로 보인다 | `UnfinishedOrderPaymentGaugeIntegrationTest`, `UnfinishedOrderPaymentGaugeTest`, `UnfinishedOrderPaymentEndpointTest`, 신호 비교 실험(implementation-log P), Grafana 화면(implementation-log T) |
+| 주문 기준 미완료 경과 시간 gauge (상태를 나누기 전) | 정상 흐름 2.182~2.201초(DB 최대 2.2초), 가장 오래된 멈춘 주문(51번)을 집계 주기만큼 늦게 따라감, TX C 실패 한 건만 남아도 잡히고 확정 뒤 0, 집계 실패는 `NaN`과 WARN 한 줄 | 신호 비교 실험(implementation-log K), `UnfinishedOrderPaymentGaugeTest`, `UnfinishedOrderPaymentGaugeIntegrationTest` |
 | 사고 재현과 진단 | health UP인 채로 지정한 3건만 UNKNOWN, 가설 판정 | D 실험 |
 | 같은 주문 복구 | 같은 3건만 확정, 생성 증가 0, 거래 키 동일, 재고 추가 차감 없음, 포인트와 본인 쿠폰 목록 보존, 다른 사용자 거절, 반복 호출 수렴 | D 실험 |
 | 복구 배치 한 차례 뒤 남은 주문 | 생성 응답 유실 3건은 기존 PG 거래로 종결, 거래가 없는 REQUESTED 1건은 예약 유지. UNKNOWN 집계와 배치 미완료 건수는 서로 다른 질문에 답한다 | `PaymentRecoveryBatchTest.recoversThreeLostResponsesAndLeavesOneUnsentOrderForReview` |
@@ -207,9 +212,9 @@ H의 네 주문은 ‘성공 거래를 찾음’과 ‘조회했지만 거래가
 
 | 남은 위험 | 상태 |
 | --- | --- |
-| `REQUESTED`에 멈춘 결제 시도는 UNKNOWN gauge에 보이지 않는다 | 생성 응답 저장 실패는 실행으로 확인, PG 호출 중 서버 중단은 실행하지 않음. 주문 기준 경과 시간과 runbook의 주문 기준 질의로 찾는다 |
-| 주문 반영(TX C)만 실패한 주문은 UNKNOWN gauge와 결제 시도 상태 기준 집계에 보이지 않는다 | 실행으로 확인. 결제 시도 `SUCCESS`·주문 `PAYMENT_PENDING`. 주문 기준 경과 시간에는 보인다 |
-| 주문 기준 경과 시간을 몇 초부터 사람이 볼지, 알림 기준 | 정하지 않음. 실제 PG 결과 확정 시간, 고객 대기 허용 시간, 복구 배치를 켤지(켜면 10분 대상 기준 + 1분 주기)가 필요하다 |
+| `REQUESTED`에 멈춘 결제 시도는 UNKNOWN gauge에 보이지 않는다 | 생성 응답 저장 실패는 실행으로 확인, PG 호출 중 서버 중단은 실행하지 않음. `REQUESTED` 건수·경과 시간과 runbook의 주문 기준 질의로 찾는다 |
+| 주문 반영(TX C)만 실패한 주문은 UNKNOWN gauge와 결제 시도 상태 기준 집계에 보이지 않는다 | 실행으로 확인. 결제 시도 `SUCCESS`·주문 `PAYMENT_PENDING`. `SUCCESS` 건수·경과 시간에는 보인다 |
+| 상태별 경과 시간을 몇 초부터 사람이 볼지, 알림 기준 | 정하지 않음. 실제 PG 결과 확정 시간, 고객 대기 허용 시간, 복구 배치를 켤지(켜면 10분 대상 기준 + 1분 주기)가 필요하다 |
 | `orders.status`에 인덱스가 없다 | 주문 기준 gauge가 집계마다 주문 테이블을 훑는다. 행 수가 늘면 확인이 필요하다 |
 | 주문이 `FAILED`로 끝난 뒤 PG 거래가 `SUCCESS`로 바뀌면 callback·reconcile·복구 배치 모두 다시 조회하지 않는다 | 실행으로 확인(이력 2건 유지, 배치 대상 0). 이 경우의 절차는 정하지 않음. `PaymentRecoveryBatchTest.finishedFailedOrderIsNotRecheckedWhenPgLaterSaysSuccess` |
 | 생성 응답이 202가 아니거나 본문이 PENDING 거래가 아니면 HTTP 상태 없이 `PG 응답 없음`으로 남는다 | 결정 대기 |
@@ -222,7 +227,7 @@ H의 네 주문은 ‘성공 거래를 찾음’과 ‘조회했지만 거래가
 
 ### 기능별 회귀 범위
 
-커밋한 코드로 실행한 최신 전체 회귀(`commerce-api`·`commerce-streamer`·`commerce-batch`의 `check`)에서 830건이 모두 통과했다(실패·에러·skip 0, Checkstyle 위반 0, ArchUnit 통과). [실행 기록](implementation-log.md#n-커밋-뒤-전체-회귀-재실행) 그 전 실행에서는 `BrandRrBulkValidationTest.orderFirstCommitsItsStockReservationBeforeDeletion` 1건이 DB 잠금 대기를 관찰하지 못해 실패했고, 원인은 확인하지 않았다. [이전 실행](implementation-log.md#m-주문-기준-gauge를-넣은-뒤-전체-회귀) 아래는 기능별로 이 실행에 포함된 대표 테스트다. 각 테스트가 검증하는 범위는 테스트 이름과 이전 주차 문서 기준이며, 이번 주에 테스트 내용을 다시 대조하지 않았다.
+상태별 gauge를 넣은 뒤의 최신 전체 회귀(`commerce-api`·`commerce-streamer`·`commerce-batch`의 `check`)에서 836건이 모두 통과했다(실패·에러·skip 0, Checkstyle 위반 0, ArchUnit 통과). [실행 기록](implementation-log.md#s-tx-c-완료-기준과-지표-응답-검사) 앞선 실행에서는 streamer의 `KafkaReplicationFailureExperimentTest` 1건이 실패했다. 토픽 생성 직후의 조회 예외를 다시 묻지 않는 테스트 코드가 원인이어서 재현한 뒤 고쳤다. [실패한 실행](implementation-log.md#q-상태별-gauge를-넣은-뒤-전체-회귀) 아래는 기능별로 이 실행에 포함된 대표 테스트다. 각 테스트가 검증하는 범위는 테스트 이름과 이전 주차 문서 기준이며, 이번 주에 테스트 내용을 다시 대조하지 않았다.
 
 | 기능 | 이 실행에서 통과한 대표 테스트 | 확인하지 않은 것 |
 | --- | --- | --- |
@@ -231,4 +236,4 @@ H의 네 주문은 ‘성공 거래를 찾음’과 ‘조회했지만 거래가
 | 이벤트·Outbox | `OrderConfirmationOutboxAtomicityTest`, `OrderOutboxRecoveryTest`, `OutboxDeliveryE2ETest`, streamer `PurchaseActivityRecorderTest`·`OrderConfirmedKafkaListenerIntegrationTest` | consumer가 멈춘 사고 (위 남은 위험) |
 | 쿠폰 | `CouponQueueIssueIntegrationTest`, `CouponRedisIssueIntegrationTest`, `CouponIssueGateTwoServersTest`, `CouponClosedCampaignIntegrationTest` | 실제 캠페인 부하의 대기 시간·처리량 |
 | 랭킹 | batch `RankingJobRestartTest`·`WeeklyRankingPublishTest`·`WeeklySnapshotFreezeTest`, api `WeeklyRankingApiTest`·`WeeklyRankingFlowE2ETest` | 운영 규모 한 주 재계산 시간 |
-| 이번 사고 | `PaymentIncidentExperimentTest`(D+E), `PaymentIncidentSingleOrderExperimentTest`, `PaymentBoundaryLogTest`, `UnknownPaymentAttemptGaugeTest`, `UnfinishedOrderPaymentGaugeTest` | 위 남은 위험 표 |
+| 이번 사고 | `PaymentIncidentExperimentTest`(D+E), `PaymentIncidentSingleOrderExperimentTest`, `PaymentBoundaryLogTest`, `UnknownPaymentAttemptGaugeTest`, `UnfinishedOrderPaymentGaugeTest`, `UnfinishedOrderPaymentGaugeIntegrationTest`, `UnfinishedOrderPaymentEndpointTest` | 위 남은 위험 표 |
